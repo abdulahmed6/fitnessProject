@@ -1,11 +1,45 @@
 import google.generativeai as genai
 import os
+import bleach
 from dotenv import load_dotenv
 import requests
 load_dotenv()
 
 
 genai.configure(api_key=os.environ.get("GENAI_KEY"))
+
+# The workout plan is HTML written by the model, and the user's free-text goal is part of the
+# prompt, so the output can't be trusted. Only these tags and attributes reach the page.
+PLAN_TAGS = ["h2", "h3", "p", "ul", "ol", "li", "strong", "em", "b", "i", "br", "a", "img"]
+PLAN_ATTRIBUTES = {
+    "a": ["href", "target", "rel"],
+    "img": ["src", "alt", "width", "class"],
+}
+
+
+def _only_local_images(tag, name, value):
+    if name == "src":
+        return value.startswith("/static/images/")
+    return name in PLAN_ATTRIBUTES.get(tag, [])
+
+
+def sanitize_plan_html(html):
+    """Strips scripts, event handlers and unknown tags from model-written HTML."""
+    attributes = {**PLAN_ATTRIBUTES, "img": _only_local_images}
+    clean = bleach.clean(
+        html,
+        tags=PLAN_TAGS,
+        attributes=attributes,
+        protocols=["https"],
+        strip=True,
+    )
+    # Links open in a new tab, so stop the opened page from controlling this one.
+    return bleach.linkify(clean, callbacks=[_safe_link], parse_email=False) if "<a" in clean else clean
+
+
+def _safe_link(attrs, new=False):
+    attrs[(None, "rel")] = "noopener noreferrer"
+    return attrs
 
 
 
@@ -62,7 +96,7 @@ def genai_fitness_plan(height, weight, goal, age=None, gender=None):
             # Handle capitalized versions too
             text = text.replace(f"<strong>{ex.title()}</strong>", f"<strong>{ex.title()}</strong>{img_tag}")
 
-        return {"plan": text, "images": []}
+        return {"plan": sanitize_plan_html(text), "images": []}
 
     except Exception as e:
         print("Error generating workout plan:", e)
